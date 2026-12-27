@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PBX2.0 | Call routing</title><style>
+:root{font:15px system-ui,sans-serif;color:#e0eaf4;background:#0c1623;color-scheme:dark}*{box-sizing:border-box}body{margin:0}
+header{padding:22px 5vw;border-bottom:1px solid #26394d;display:flex;align-items:center;justify-content:space-between;gap:20px}a{color:#53dbc2}.brand{font-size:22px;font-weight:800;letter-spacing:-1px}.brand span{color:#53dbc2}
+main{max-width:1240px;padding:32px 5vw;margin:auto}h1{font-size:30px;margin:0 0 12px}h2{font-size:18px;margin-top:0}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:22px 0}.panel{background:#142235;border:1px solid #293d53;border-radius:12px;padding:20px}
+label{display:block;font-weight:600;margin:12px 0 6px}input,select,button{font:inherit;border-radius:7px;padding:10px 12px}input,select{width:100%;border:1px solid #425873;background:#0c1623;color:inherit}
+button{background:#53dbc2;color:#0a2424;font-weight:700;border:0;cursor:pointer}button:disabled{opacity:.45;cursor:default}.secondary{background:#23374d;color:#e0eaf4}
+ul{padding:0;list-style:none}li{border-bottom:1px solid #2a3b4c;padding:10px 0;display:flex;align-items:center;justify-content:space-between;gap:12px}li span{overflow-wrap:anywhere}
+small,p{color:#a3b4c6;line-height:1.5}#message{white-space:pre-wrap;overflow-wrap:anywhere;color:#aef7dd}.actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+@media(max-width:800px){.grid{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}main{padding:20px}}
+</style></head><body>
+<header><div class="brand">PBX<span>2.0</span></div><a href="/">Extension directory →</a></header>
+<main><h1>Call routing</h1><p>Configure ring groups and trusted SIP peers. Outgoing calls require an explicit rule and permitted extension. This lab does not support emergency calling.</p>
+<div class="actions"><button id="save" disabled>Save routing changes</button><button id="publish" class="secondary" disabled>Publish configuration</button><button id="reload" class="secondary">Reload</button><span id="state"></span></div>
+<p id="message" role="status" aria-live="polite"></p>
+<div class="grid">
+<section class="panel"><h2>Ring groups</h2><ul id="groups"></ul><form id="groups_form">
+<label for="group_number">Group number</label><input id="group_number" required pattern="[1-9][0-9]{2,5}" placeholder="6000">
+<label for="group_name">Display name</label><input id="group_name" required maxlength="64" placeholder="Support">
+<label for="members">Member extensions (comma separated)</label><input id="members" required placeholder="2001, 2002">
+<label for="timeout">Ring timeout (seconds)</label><input id="timeout" required type="number" min="5" max="120" value="30">
+<p><button>Add ring group</button></p></form></section>
+<section class="panel"><h2>Static SIP peers</h2><small>IP-authenticated UDP trunks only. Require a trusted provider IP and matching host firewall rule. Do not expose the lab to the public internet.</small><ul id="trunks"></ul><form id="trunks_form">
+<label for="trunk_id">Trunk ID</label><input id="trunk_id" required pattern="[a-z][a-z0-9-]{0,31}" placeholder="office-peer">
+<label for="peer_ip">Peer IPv4 address</label><input id="peer_ip" required placeholder="192.168.5.10">
+<label for="peer_port">SIP port</label><input id="peer_port" required type="number" min="1" max="65535" value="5060">
+<p><button>Add SIP peer</button></p></form></section>
+<section class="panel"><h2>Inbound routes</h2><ul id="inbound"></ul><form id="inbound_form">
+<label for="in_trunk">SIP peer</label><select id="in_trunk" required></select>
+<label for="did">Incoming DID (exact match)</label><input id="did" required placeholder="+15550101234">
+<label for="target">Target extension or ring group</label><select id="target" required></select>
+<p><button>Add inbound route</button></p></form></section>
+<section class="panel"><h2>Outbound routes</h2><ul id="outbound"></ul><form id="outbound_form">
+<label for="out_trunk">SIP peer</label><select id="out_trunk" required></select>
+<label for="prefix">Dialed prefix</label><input id="prefix" required pattern="[0-9]{1,6}" placeholder="9">
+<label for="length">Total dialed digit count</label><input id="length" type="number" required min="7" max="21" value="11">
+<label for="strip">Leading digits to remove</label><input id="strip" type="number" required min="0" max="6" value="1">
+<label for="allowed">Permitted extension numbers (comma separated)</label><input id="allowed" required placeholder="2001">
+<p><button>Add outbound route</button></p></form></section></div>
+<p>After publishing, restart the Asterisk container to load the new revision. Existing calls will be interrupted. Confirm provider configuration and verify with test equipment before relying on calls.</p></main>
+<script>
+const el=id=>document.getElementById(id);
+const kinds=['groups','trunks','inbound','outbound'];
+let data=null, extensions=[], dirty=false, busy=false;
+const value=id=>el(id).value.trim(), int=id=>Number(value(id)), list=id=>value(id).split(',').map(x=>x.trim()).filter(Boolean);
+async function api(path, method='GET', body){
+  const options={method,headers:{'X-PBX-Request':'1'}};
+  if(body){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body)}
+  const response=await fetch(path,options), result=await response.json();
+  if(!response.ok)throw new Error(result.error||'Request failed');
+  return result;
+}
+function message(text){el('message').textContent=text}
+function select(id, items){const field=el(id), previous=field.value;field.replaceChildren();for(const [val,label] of items){const option=document.createElement('option');option.value=val;option.textContent=label;field.append(option)}if(items.some(x=>x[0]===previous))field.value=previous}
+function describe(kind,x){
+  if(kind==='groups')return x.number+' · '+x.name+' · '+x.members.join(', ')+' · '+x.timeout+'s';
+  if(kind==='trunks')return x.id+' · '+x.peer_ip+':'+x.port;
+  if(kind==='inbound')return x.trunk+' / '+x.did+' → '+x.target;
+  return x.prefix+'… ('+x.length+' digits, strip '+x.strip+') → '+x.trunk+' · allowed: '+x.extensions.join(', ');
+}
+function render(){
+  if(!data)return;
+  for(const kind of kinds){
+    const ul=el(kind);ul.replaceChildren();
+    data.config[kind].forEach((item,i)=>{const li=document.createElement('li'), span=document.createElement('span'), btn=document.createElement('button');
+      span.textContent=describe(kind,item);btn.textContent='Remove';btn.className='secondary';btn.disabled=busy;
+      btn.onclick=()=>{data.config[kind].splice(i,1);dirty=true;render()};li.append(span,btn);ul.append(li)});
+  }
+  const trunks=data.config.trunks.map(t=>[t.id,t.id]);select('in_trunk',trunks);select('out_trunk',trunks);
+  select('target',[...extensions.map(e=>[e.number,e.number+' · '+e.name]),...data.config.groups.map(g=>[g.number,g.number+' · '+g.name])]);
+  el('state').textContent=dirty?'Unsaved edits':'Saved configuration';
+  el('save').disabled=!dirty||busy;el('publish').disabled=dirty||busy;el('reload').disabled=busy;
+  for(const kind of kinds)el(kind+'_form').querySelector('button').disabled=busy;
+}
+async function load(){
+  busy=true;render();
+  try{[data,extensions]=await Promise.all([api('/api/routing'),api('/api/extensions')]);dirty=false;message('Configuration loaded.')}
+  catch(e){message(e.message)}finally{busy=false;render()}
+}
+function form(kind, build){el(kind+'_form').onsubmit=e=>{e.preventDefault();if(!data||busy)return;data.config[kind].push(build());dirty=true;render()}}
+form('groups',()=>({number:value('group_number'),name:value('group_name'),members:list('members'),timeout:int('timeout')}));
+form('trunks',()=>({id:value('trunk_id'),peer_ip:value('peer_ip'),port:int('peer_port')}));
+form('inbound',()=>({trunk:value('in_trunk'),did:value('did'),target:value('target')}));
+form('outbound',()=>({trunk:value('out_trunk'),prefix:value('prefix'),length:int('length'),strip:int('strip'),extensions:list('allowed')}));
+el('save').onclick=async()=>{if(busy)return;busy=true;render();try{data=await api('/api/routing','POST',data);dirty=false;message('Routing saved. Publish configuration to activate on next restart.')}catch(e){message(e.message)}finally{busy=false;render()}};
+el('publish').onclick=async()=>{if(busy||dirty)return;busy=true;render();try{const r=await api('/api/publish','POST');message('Published '+r.revision+'. Restart Asterisk during a maintenance window.')}catch(e){message(e.message)}finally{busy=false;render()}};
+el('reload').onclick=()=>{if(!dirty||confirm('Discard unsaved edits?'))load()};
+load();
+</script></body></html>
