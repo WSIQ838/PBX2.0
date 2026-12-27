@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PBX2.0 | Administration</title><style>
+:root{font:15px system-ui,sans-serif;color:#e0eaf4;background:#0c1623;color-scheme:dark}*{box-sizing:border-box}body{margin:0}
+header{padding:22px 5vw;border-bottom:1px solid #26394d;display:flex;align-items:center;justify-content:space-between;gap:20px}
+.brand{font-size:22px;font-weight:800;letter-spacing:-1px}.brand span{color:#53dbc2}small{color:#a3b4c6}
+main{max-width:1100px;padding:32px 5vw;margin:auto}h1{font-size:30px;margin:0 0 22px}h2{font-size:18px;margin:0 0 16px}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-bottom:22px}.panel{background:#142235;border:1px solid #293d53;border-radius:12px;padding:20px}
+.value{font-size:23px;font-weight:700;margin-top:9px;overflow-wrap:anywhere}.cols{display:grid;grid-template-columns:2fr 1fr;gap:16px}
+label{display:block;font-weight:600;margin:13px 0 6px}input,button{font:inherit;border-radius:7px;padding:10px 12px}input{width:100%;border:1px solid #425873;background:#0c1623;color:inherit}
+button{background:#53dbc2;color:#0a2424;font-weight:700;border:0;cursor:pointer}button:disabled{opacity:.45;cursor:default}.secondary{background:#23374d;color:#e0eaf4}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:12px 5px;border-bottom:1px solid #2a3b4c;word-break:break-word}th{color:#a3b4c6;font-size:12px;text-transform:uppercase}
+p{line-height:1.5}#feedback{white-space:pre-wrap;overflow-wrap:anywhere;color:#aef7dd}#secret{overflow-wrap:anywhere;background:#0c1623;padding:12px;border-radius:7px}#empty{color:#a3b4c6}
+@media(max-width:720px){.cols,.metrics{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}main{padding:20px}}
+</style></head><body><header><div class="brand">PBX<span>2.0</span></div><small>Lab administration · Internal calling</small></header>
+<main><h1>Extensions</h1><div class="metrics"><section class="panel"><small>Configured extensions</small><div class="value" id="count">—</div></section><section class="panel"><small>Configuration</small><div class="value" id="pending">—</div></section><section class="panel"><small>Published revision</small><div class="value" id="revision">—</div></section></div>
+<div class="cols"><section class="panel"><h2>Extension directory</h2><table><thead><tr><th>Number</th><th>Name</th><th>Action</th></tr></thead><tbody id="extensions"></tbody></table><p id="empty" hidden>No extensions configured.</p><p><button id="publish">Publish configuration</button></p><small>Restart the Asterisk container after publishing. This interrupts active calls. Runtime registrations are not monitored yet.</small></section>
+<section class="panel"><h2>New extension</h2><form id="create"><label for="number">Extension number</label><input id="number" required pattern="[1-9][0-9]{2,5}" inputmode="numeric" placeholder="2001"><label for="name">Display name</label><input id="name" required maxlength="64" placeholder="Support"><p><button type="submit">Create extension</button></p></form><div id="secret" hidden></div><p id="feedback" role="status"></p></section></div></main>
+<script>
+const el = id => document.getElementById(id);
+async function api(path, method='GET', body) {
+  const options={method,headers:{'X-PBX-Request':'1'}};
+  if(body){options.headers['Content-Type']='application/json';options.body=JSON.stringify(body)}
+  const response=await fetch(path,options), data=await response.json();
+  if(!response.ok)throw new Error(data.error || 'Request failed');
+  return data;
+}
+function feedback(s){el('feedback').textContent=s}
+async function refresh(){
+  const [list,status]=await Promise.all([api('/api/extensions'),api('/api/status')]);
+  el('count').textContent=status.extension_count;
+  el('pending').textContent=status.pending_changes?'Unpublished changes':'Published';
+  el('revision').textContent=status.published_revision.slice(0,12);
+  el('publish').disabled=!status.pending_changes;
+  const table=el('extensions');table.replaceChildren();el('empty').hidden=list.length>0;
+  for(const item of list){
+    const tr=document.createElement('tr'), number=document.createElement('td'), name=document.createElement('td'), action=document.createElement('td'), btn=document.createElement('button');
+    number.textContent=item.number;name.textContent=item.name;btn.textContent='Remove';btn.className='secondary';
+    btn.onclick=async()=>{if(!confirm('Remove extension '+item.number+'?'))return;try{await api('/api/extensions/'+item.number,'DELETE');feedback('Extension removed. Publish to apply.');await refresh()}catch(e){feedback(e.message)}};
+    action.append(btn);tr.append(number,name,action);table.append(tr);
+  }
+}
+el('create').onsubmit=async e=>{e.preventDefault();el('secret').hidden=true;try{
+ const data=await api('/api/extensions','POST',{number:el('number').value,name:el('name').value});
+ el('secret').textContent='SIP password (shown once): '+data.secret;el('secret').hidden=false;el('create').reset();feedback('Extension created. Publish to apply.');await refresh()
+}catch(e){feedback(e.message)}};
+el('publish').onclick=async()=>{try{await api('/api/publish','POST');feedback('Published. Restart Asterisk to apply.');await refresh()}catch(e){feedback(e.message)}};
+refresh().catch(e=>feedback(e.message));
+</script></body></html>

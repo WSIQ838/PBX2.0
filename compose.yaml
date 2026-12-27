@@ -1,0 +1,47 @@
+services:
+  admin:
+    build:
+      context: .
+      dockerfile: docker/admin.Dockerfile
+    environment:
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
+      PBX_DATA: /data
+      PBX_CONFIG: /generated
+    ports:
+      - "127.0.0.1:${ADMIN_PORT:-8095}:8080"
+    volumes:
+      - state:/data
+      - config:/generated
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    restart: unless-stopped
+  asterisk:
+    build:
+      context: .
+      dockerfile: docker/asterisk.Dockerfile
+    network_mode: host
+    environment:
+      SIP_BIND: "${SIP_BIND:-127.0.0.1}"
+    volumes:
+      - config:/generated:ro
+    depends_on:
+      admin:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "asterisk", "-rx", "core show uptime"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    restart: unless-stopped
+volumes:
+  state:
+  config:
